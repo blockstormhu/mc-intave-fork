@@ -26,6 +26,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -87,6 +91,25 @@ final class LibraryTest {
     assertFalse(library.isInCache());
     library.downloadToCache();
     assertTrue(library.isInCache());
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void serversThatShareTheCacheDownloadAtTheSameTime() throws Exception {
+    Library library = library(SHA_256);
+    ExecutorService servers = Executors.newFixedThreadPool(8);
+    try {
+      List<Callable<Boolean>> starts = Collections.nCopies(64, () -> {
+        library.downloadToCache();
+        return library.isInCache();
+      });
+      for (Future<Boolean> start : servers.invokeAll(starts)) {
+        assertTrue(start.get());
+      }
+    } finally {
+      servers.shutdownNow();
+    }
+    assertEquals(Collections.singletonList("thing.jar"), cachedFiles(library));
   }
 
   @Test

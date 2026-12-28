@@ -16,11 +16,13 @@ import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
+import java.util.UUID;
 
 public final class Library {
   private static final int TIMEOUT_MILLIS = 30_000;
@@ -56,7 +58,7 @@ public final class Library {
 
   public void downloadToCache() {
     Path target = cacheFile().toPath();
-    Path download = null;
+    Path download = target.resolveSibling(name + "-" + UUID.randomUUID() + ".tmp");
     try {
       URLConnection connection = new URL(String.format(
         "%s/%s/%s/%s-%s.jar", repository, (path + "/" + name).replace(".", "/"), version, name, version
@@ -65,18 +67,22 @@ public final class Library {
       connection.setReadTimeout(TIMEOUT_MILLIS);
 
       // Servers share the cache, so an unfinished or unchecked file must never have the final name.
-      download = Files.createTempFile(target.getParent(), name, ".tmp");
       String received;
       try (InputStream inputStream = connection.getInputStream();
-           OutputStream fileStream = Files.newOutputStream(download)) {
+           OutputStream fileStream = Files.newOutputStream(download, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
         received = copyAndHash(inputStream, fileStream);
       }
       if (!sha256.equalsIgnoreCase(received)) {
         throw new IOException("Hash mismatch in " + repository + ": expected " + sha256 + ", received " + received);
       }
-      Files.move(download, target, StandardCopyOption.REPLACE_EXISTING);
+      // Another server may have been faster and use its file already: leave that one in place.
+      if (!isInCache()) {
+        Files.move(download, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      }
     } catch (Exception exception) {
-      IntaveLogger.report("Failed to download library " + name + " " + version, exception);
+      if (!isInCache()) {
+        IntaveLogger.report("Failed to download library " + name + " " + version, exception);
+      }
     } finally {
       deleteQuietly(download);
     }
@@ -84,9 +90,7 @@ public final class Library {
 
   private static void deleteQuietly(Path file) {
     try {
-      if (file != null) {
-        Files.deleteIfExists(file);
-      }
+      Files.deleteIfExists(file);
     } catch (IOException ignored) {
       // Only a leftover, it is never loaded.
     }
@@ -198,11 +202,11 @@ public final class Library {
       filePath = System.getProperty("user.home") + "/.intave/libraries";
     }
     workDirectory = new File(filePath);
-	  if (!workDirectory.exists() && !workDirectory.mkdirs()) {
+	  if (!workDirectory.mkdirs() && !workDirectory.isDirectory()) {
 		  throw new IllegalStateException("Intave was unable to create its system-wide folders: " + workDirectory);
 	  }
     File file = new File(workDirectory, String.format("/%s/%s/%s/%s.jar", path, name, version, name));
-	  if (!file.getParentFile().exists() && !file.getParentFile().mkdirs()) {
+	  if (!file.getParentFile().mkdirs() && !file.getParentFile().isDirectory()) {
 		  throw new IllegalStateException("Intave was unable to create its library folders: " + file.getParentFile());
 	  }
     return file;
