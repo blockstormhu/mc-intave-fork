@@ -19,8 +19,8 @@ Intave is an anticheat plugin for Minecraft servers, in development since 2016 a
 server owners who want to stop cheating players. This repository is BlockStorm's public fork of it.
 
 > BlockStorm's fork of [intave/intave](https://github.com/intave/intave). `master` is at upstream commit
-> [`86ac45e`](https://github.com/intave/intave/commit/86ac45e2f) and carries no code changes of its own. Intave is still
-> developed upstream.
+> [`86ac45e`](https://github.com/intave/intave/commit/86ac45e2f) with one change of our own (2026-12-28): `Intave.jar` accepts
+> the libraries it downloads only with the checksums fixed at build time. Intave is still developed upstream.
 
 ## Features
 
@@ -38,6 +38,7 @@ server owners who want to stop cheating players. This repository is BlockStorm's
 | Server | Spigot, Paper or Folia and their forks, 1.8 to 26.4; support per client version differs |
 | ProtocolLib | Required; downloaded on first start if missing |
 | Jar | This fork has no releases; build it with `./gradlew build` |
+| Internet | `Intave.jar` downloads its libraries once from Maven Central (`repo1.maven.org`) and `repo.viaversion.com`, which see the IP address of your server; only files with the SHA-256 checksums in the jar are used. `Intave-bundled.jar` has them inside |
 
 ## Documentation
 
