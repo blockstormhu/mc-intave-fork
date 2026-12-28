@@ -9,6 +9,8 @@
  *   https://polyformproject.org/licenses/perimeter/1.0.0/
  */
 
+import java.security.MessageDigest
+
 val sourceSets = extensions.getByType<SourceSetContainer>()
 val mainSourceSet = sourceSets.getByName("main")
 val testSourceSet = sourceSets.getByName("test")
@@ -25,16 +27,21 @@ val downloadableLibraries = runtimeClasspath.get().resolvedConfiguration.resolve
 // Minimal JAR: plugin classes, Intave APIs and the generated download list.
 
 val generateLibraryList = tasks.register("generateLibraryList") {
-  val coordinates = downloadableLibraries.map { it.moduleVersion.id.toString() }
+  val libraries = downloadableLibraries.map { it.moduleVersion.id.toString() to it.file }
   val directory = layout.buildDirectory.dir("generated/library-resources")
 
-  inputs.property("coordinates", coordinates)
+  inputs.property("coordinates", libraries.map { it.first })
+  inputs.files(libraries.map { it.second }).withPropertyName("files").withPathSensitivity(PathSensitivity.NONE)
   outputs.dir(directory)
 
   doLast {
     val manifest = directory.get().file("META-INF/intave/libraries.txt").asFile
     manifest.parentFile.mkdirs()
-    manifest.writeText(coordinates.joinToString("\n", postfix = "\n"))
+    // The server only accepts exactly these files, whatever the repository answers.
+    manifest.writeText(libraries.joinToString("\n", postfix = "\n") { (coordinates, file) ->
+      val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+      coordinates + " " + hash.joinToString("") { "%02x".format(it) }
+    })
   }
 }
 mainSourceSet.resources.srcDir(generateLibraryList)

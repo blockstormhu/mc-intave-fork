@@ -5,121 +5,104 @@ import de.jpx3.intave.IntaveLogger;
 import sun.misc.Unsafe;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
+import java.net.URLConnection;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
-import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Locale;
+import java.util.Queue;
 
 public final class Library {
+  private static final int TIMEOUT_MILLIS = 30_000;
+
   private final String path;
   private final String name;
   private final String version;
   private final String repository;
 
-  private final String suffix;
+  private final String sha256;
 
-  public Library(String path, String name, String version, String repository) {
+  public Library(String path, String name, String version, String repository, String sha256) {
     this.path = path;
     this.name = name;
     this.version = version;
     this.repository = repository;
-    this.suffix = "";
+    this.sha256 = sha256;
   }
 
-  public Library(String path, String name, String version, String repository, String suffix) {
-    this.path = path;
-    this.name = name;
-    this.version = version;
-    this.repository = repository;
-    this.suffix = suffix;
-  }
-
+  /** Whether the file is in the cache and is still the one this build was made with. */
   public boolean isInCache() {
-    return cacheFile().exists();
+    File file = cacheFile();
+    if (!file.isFile()) {
+      return false;
+    }
+    try (InputStream inputStream = Files.newInputStream(file.toPath())) {
+      return sha256.equalsIgnoreCase(copyAndHash(inputStream, null));
+    } catch (Exception exception) {
+      IntaveLogger.report("Failed to read library " + name + " " + version + " from the cache", exception);
+      return false;
+    }
   }
 
   public void downloadToCache() {
+    Path target = cacheFile().toPath();
+    Path download = null;
     try {
-      // download via maven
-      String inputURL = String.format(
-        "%s/%s/%s/%s-%s.jar", repository,
-        (path + "/" + name).replace(".", "/"),
-        version, name,
-        version + (suffix.isEmpty() ? "" : (suffix.startsWith("-") ? suffix : "-" + suffix))
-      );
-      URL url = new URL(inputURL);
-      InputStream inputStream = url.openStream();
-      File file = cacheFile();
-      if (!file.exists()) {
-        file.createNewFile();
+      URLConnection connection = new URL(String.format(
+        "%s/%s/%s/%s-%s.jar", repository, (path + "/" + name).replace(".", "/"), version, name, version
+      )).openConnection();
+      connection.setConnectTimeout(TIMEOUT_MILLIS);
+      connection.setReadTimeout(TIMEOUT_MILLIS);
+
+      // Servers share the cache, so an unfinished or unchecked file must never have the final name.
+      download = Files.createTempFile(target.getParent(), name, ".tmp");
+      String received;
+      try (InputStream inputStream = connection.getInputStream();
+           OutputStream fileStream = Files.newOutputStream(download)) {
+        received = copyAndHash(inputStream, fileStream);
       }
-
-      List<String> hashAlgorithms = Arrays.asList("SHA-256", "SHA-1", "MD5");
-      List<String> extensions = hashAlgorithms.stream().map(s -> s.replace("-", "").toLowerCase()).collect(Collectors.toList());
-      List<MessageDigest> digests = hashAlgorithms.stream().map(s -> {
-        try {
-          return MessageDigest.getInstance(s);
-        } catch (Exception noSuchAlgorithm) {
-          return null;
-        }
-      }).filter(Objects::nonNull).collect(Collectors.toList());
-
-      FileOutputStream fileStream = new FileOutputStream(file);
-      int length;
-      byte[] buffer = new byte[4096];
-      while ((length = inputStream.read(buffer)) > 0) {
-        fileStream.write(buffer, 0, length);
-        for (MessageDigest digest : digests) {
-          digest.update(buffer, 0, length);
-        }
+      if (!sha256.equalsIgnoreCase(received)) {
+        throw new IOException("Hash mismatch in " + repository + ": expected " + sha256 + ", received " + received);
       }
-
-      boolean matchingHash = false;
-      for (MessageDigest digest : digests) {
-        if (matchingHash) {
-          break;
-        }
-        HashResult hashResult = verifyHash(extensions.get(digests.indexOf(digest)), digest);
-//        System.out.println(hashResult);
-        switch (hashResult) {
-          case MATCH:
-            matchingHash = true;
-            break;
-          case NO_MATCH:
-            String string = String.format("Hash mismatch for %s %s in %s (%s/%s)", name, version, repository, digest.getAlgorithm(), extensions.get(digests.indexOf(digest)));
-            System.out.println(string);
-            inputStream.close();
-            fileStream.close();
-            file.delete();
-            return;
-          case NO_HASH:
-            break;
-        }
-      }
-
-      if (!matchingHash) {
-        System.out.println("No matching hash found for " + name + " " + version + " in " + repository);
-        inputStream.close();
-        fileStream.close();
-        file.delete();
-        return;
-      }
-
-      inputStream.close();
-      fileStream.close();
+      Files.move(download, target, StandardCopyOption.REPLACE_EXISTING);
     } catch (Exception exception) {
       IntaveLogger.report("Failed to download library " + name + " " + version, exception);
-      cacheFile().delete();
+    } finally {
+      deleteQuietly(download);
     }
+  }
+
+  private static void deleteQuietly(Path file) {
+    try {
+      if (file != null) {
+        Files.deleteIfExists(file);
+      }
+    } catch (IOException ignored) {
+      // Only a leftover, it is never loaded.
+    }
+  }
+
+  private static String copyAndHash(InputStream input, OutputStream output) throws IOException, NoSuchAlgorithmException {
+    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+    byte[] buffer = new byte[8192];
+    int length;
+    while ((length = input.read(buffer)) > 0) {
+      digest.update(buffer, 0, length);
+      if (output != null) {
+        output.write(buffer, 0, length);
+      }
+    }
+    return digestHex(digest);
   }
 
   private boolean reflectionsFailed = false;
@@ -181,41 +164,6 @@ public final class Library {
     return theUnsafe;
   }
 
-  private HashResult verifyHash(String extension, MessageDigest digest) {
-    try (InputStream inputStream = new URL(String.format(
-      "%s/%s/%s/%s-%s.jar.%s", repository,
-      (path + "/" + name).replace(".", "/"),
-      version, name, version + (suffix.isEmpty() ? "" : (suffix.startsWith("-") ? suffix : "-" + suffix)), extension
-    )).openStream()) {
-      byte[] hashBuffer = new byte[4096];
-      int length;
-      StringBuilder stringBuilder = new StringBuilder();
-      while ((length = inputStream.read(hashBuffer)) > 0) {
-        stringBuilder.append(new String(hashBuffer, 0, length, StandardCharsets.US_ASCII));
-      }
-      String expectedHash = extractChecksum(stringBuilder.toString(), digest.getDigestLength() * 2);
-      if (expectedHash == null) {
-        return HashResult.NO_MATCH;
-      }
-      String calculatedHash = digestHex(digest);
-      if (!expectedHash.equalsIgnoreCase(calculatedHash)) {
-        return HashResult.NO_MATCH;
-      }
-    } catch (Exception exception) {
-//      exception.printStackTrace();
-      return HashResult.NO_HASH;
-    }
-    return HashResult.MATCH;
-  }
-
-  static String extractChecksum(String content, int hexadecimalLength) {
-    Pattern checksumPattern = Pattern.compile(
-      "(?i)(?<![0-9a-f])[0-9a-f]{" + hexadecimalLength + "}(?![0-9a-f])"
-    );
-    Matcher matcher = checksumPattern.matcher(content);
-    return matcher.find() ? matcher.group() : null;
-  }
-
   static String digestHex(MessageDigest digest) {
     byte[] bytes = digest.digest();
     char[] hexadecimal = new char[bytes.length * 2];
@@ -226,12 +174,6 @@ public final class Library {
       hexadecimal[index * 2 + 1] = digits[value & 0x0F];
     }
     return new String(hexadecimal);
-  }
-
-  public enum HashResult {
-    MATCH,
-    NO_HASH,
-    NO_MATCH
   }
 
   public InputStream read(String path) {
@@ -259,7 +201,7 @@ public final class Library {
 	  if (!workDirectory.exists() && !workDirectory.mkdirs()) {
 		  throw new IllegalStateException("Intave was unable to create its system-wide folders: " + workDirectory);
 	  }
-    File file = new File(workDirectory, String.format("/%s/%s/%s/%s.jar", path, name, version, name + (suffix.isEmpty() ? "" : (suffix.startsWith("-") ? suffix : "-" + suffix))));
+    File file = new File(workDirectory, String.format("/%s/%s/%s/%s.jar", path, name, version, name));
 	  if (!file.getParentFile().exists() && !file.getParentFile().mkdirs()) {
 		  throw new IllegalStateException("Intave was unable to create its library folders: " + file.getParentFile());
 	  }
@@ -268,10 +210,6 @@ public final class Library {
 
   public String name() {
     return name;
-  }
-
-  public String suffix() {
-    return suffix;
   }
 
   public String version() {

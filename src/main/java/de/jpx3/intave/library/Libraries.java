@@ -18,8 +18,13 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 import java.util.jar.JarFile;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class Libraries {
+  // group:name:version and the SHA-256 of the file this build was made with, see gradle/packaging.gradle.kts
+  private static final Pattern LIBRARY = Pattern.compile("([\\w.-]+):([\\w.-]+):([\\w.-]+) ([0-9a-f]{64})");
+
   private Libraries() {}
 
   public static boolean isBundled() {
@@ -50,13 +55,7 @@ public final class Libraries {
           if (line.trim().isEmpty()) {
             continue;
           }
-          String[] coordinate = line.split(":");
-          if (coordinate.length != 3) {
-            throw new IllegalStateException("Invalid library coordinate: " + line);
-          }
-          Library library = new Library(coordinate[0], coordinate[1], coordinate[2],
-            coordinate[0].equals("com.viaversion") && coordinate[1].equals("nbt")
-              ? "https://repo.viaversion.com" : "https://repo1.maven.org/maven2");
+          Library library = parse(line);
           if (!library.isInCache()) {
             log.accept("Downloading library " + library.name() + " " + library.version() + " to cache");
             library.downloadToCache();
@@ -70,5 +69,15 @@ public final class Libraries {
     } catch (Exception exception) {
       throw new IllegalStateException("Unable to prepare Intave's libraries", exception);
     }
+  }
+
+  static Library parse(String line) {
+    Matcher matcher = LIBRARY.matcher(line.trim());
+    if (!matcher.matches()) {
+      throw new IllegalStateException("Invalid library, expected group:name:version and its SHA-256: " + line);
+    }
+    boolean viaNbt = matcher.group(1).equals("com.viaversion") && matcher.group(2).equals("nbt");
+    return new Library(matcher.group(1), matcher.group(2), matcher.group(3),
+      viaNbt ? "https://repo.viaversion.com" : "https://repo1.maven.org/maven2", matcher.group(4));
   }
 }
